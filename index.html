@@ -1,0 +1,104 @@
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type"
+};
+
+function reply(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      ...corsHeaders,
+      "Content-Type": "application/json"
+    }
+  });
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { headers: corsHeaders });
+    }
+
+    const url = new URL(request.url);
+
+    if (url.pathname !== "/chat") {
+      return reply({ error: "Endpoint not found." }, 404);
+    }
+
+    if (request.method !== "POST") {
+      return reply({ error: "POST required." }, 405);
+    }
+
+    if (!env.OPENAI_API_KEY) {
+      return reply({ error: "OpenAI key is not configured." }, 500);
+    }
+
+    try {
+      const body = await request.json();
+
+      if (!Array.isArray(body.messages) ||
+          body.messages.length === 0 ||
+          body.messages.length > 20) {
+        return reply({ error: "Invalid conversation." }, 400);
+      }
+
+      const messages = body.messages.map(message => {
+        if (!["user", "assistant"].includes(message.role) ||
+            typeof message.content !== "string") {
+          throw new Error("Invalid message format.");
+        }
+
+        return {
+          role: message.role,
+          content: message.content.slice(0, 8000)
+        };
+      });
+
+      const aiResponse = await fetch(
+        "https://api.openai.com/v1/responses",
+        {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${env.OPENAI_API_KEY}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: "gpt-6.2-astra",
+            instructions:
+              "You are OSAMA NEXUS AI, a helpful bilingual AI assistant. Answer clearly in the language used by the user. Help with science, mathematics, research and general questions.",
+            input: messages,
+            max_output_tokens: 1200
+          })
+        }
+      );
+
+      const result = await aiResponse.json();
+
+      if (!aiResponse.ok) {
+        return reply({
+          error: result.error?.message || "OpenAI request failed."
+        }, aiResponse.status);
+      }
+
+      const answer =
+        result.output
+          ?.flatMap(item => item.content || [])
+          .filter(item => item.type === "output_text")
+          .map(item => item.text)
+          .join("\n") || result.output_text;
+
+      if (!answer) {
+        return reply({ error: "No answer returned by AI." }, 502);
+      }
+
+      return reply({ answer });
+
+    } catch (error) {
+      return reply({
+        error: error.message || "Server error."
+      }, 500);
+    }
+  }
+};
